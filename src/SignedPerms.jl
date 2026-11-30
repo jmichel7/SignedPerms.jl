@@ -9,9 +9,9 @@ julia> SPerm([-2,-1,-3])
 SPerm{Int64}: (1,-2)(3,-3)
 ```
 The group of signed permutations of `1:n` is called the hyperoctahedral group.
-```julia-rep1
+```julia-repl
 julia> W=hyperoctahedral_group(2)
-Group([(1,-1),(1,2)])
+Group(SPerm{Int8}[(1,-1),(1,2)])
 
 julia> elements(W)
 8-element Vector{SPerm{Int8}}:
@@ -62,11 +62,12 @@ For more information, look at
 module SignedPerms
 using PermGroups
 using Combinat: collectby, tally
-export SPerm, sstab_onmats, @sperm_str, signs, SPermGroup, hyperoctahedral_group
+export SPerm,sstab_onmats, @sperm_str, signs, SPermGroup,hyperoctahedral_group,
+ randSPerm
 
-const info=Ref(true)
+const info::Bool=true
 function InfoChevie(a...)
-  if info[] print(a...) end
+  if info print(a...) end
 end
 
 """
@@ -78,7 +79,8 @@ implemented  by a `struct SPerm` which has  one field `d`, a vector holding
 the images of `1:n`. It is printed as its cycle decomposition.
 """
 struct SPerm{T<:Integer}
-   d::Vector{T}
+  d::Vector{T}
+  global SPerm_(d::AbstractVector{T}) where T=new{T}(d)
 end
 
 const Idef=Int16 # default type T for SPerm{T}
@@ -91,7 +93,8 @@ returns as a `SPerm{T}` a signed cycle. For instance
 permutation. If not given `{T}` is taken to be `{$Idef}`.
 """
 function SPerm{T}(x::Integer...)where T<:Integer
-  if isempty(x) return SPerm(T[]) end
+  if isempty(x) return SPerm_(T[]) end
+  if 0 in x throw(ArgumentError("0 in $x")) end
   d=T.(1:maximum(abs.(x)))
   for i in 1:length(x)-1
    d[abs(x[i])]=sign(x[i])*x[i+1]
@@ -104,6 +107,13 @@ end
 
 SPerm(x::Integer...)=SPerm{Idef}(x...)
 
+function SPerm{T}(d::AbstractVector{T})where T
+  if !isperm(abs.(d)) throw(ArgumentError("not a signed permutation")) end
+  SPerm_(d)
+end
+
+SPerm(d::AbstractVector{T})where T=SPerm{T}(d)
+
 """
    @sperm"..."
 
@@ -113,16 +123,18 @@ printing of an `SPerm`; an example is `sperm"(1,-2)(5,-6,7)(-4,9)"`
 macro sperm_str(s::String)
   start=1
   res=SPerm()
-  while true
-    m=match(r"\((\s*-?\d+\s*,)+\s*-?\d+\)",s[start:end])
-    if isnothing(m) break end
-    start+=m.match.ncodeunits
+  s=replace(s,r"\s"=>"")
+  if match(r"^\(\)$",s)!==nothing return res end
+  while start<=length(s)
+    m=match(r"\((-?\d+,)+-?\d+\)",s[start:end])
+    if isnothing(m) throw(ArgumentError("malformed signed permutation")) end
     res*=SPerm(Meta.parse(m.match).args...)
+    start+=m.match.ncodeunits
   end
   res::SPerm
 end
 
-Base.convert(::Type{SPerm{T}},p::SPerm{T1}) where {T,T1}=T==T1 ? p : SPerm(T.(p.d))
+Base.convert(::Type{SPerm{T}},p::SPerm{T1}) where {T,T1}=T==T1 ? p : SPerm_(T.(p.d))
 
 @GapObj struct SPermGroup{T}<:Group{SPerm{T}}
   gens::Vector{SPerm{T}}
@@ -131,8 +143,10 @@ end
 
 Base.one(G::SPermGroup)=G.one
 
-function Base.show(io::IO,G::SPermGroup)
-  print(io,"Group([")
+function Base.show(io::IO,G::SPermGroup{T})where T
+  print(io,"Group(")
+  if isempty(gens(G)) || T!=Idef print(io,"SPerm{",T,"}") end
+  print(io,"[")
   join(io,gens(G),',')
   print(io,"])")
 end
@@ -141,17 +155,17 @@ function Groups.Group(a::AbstractVector{SPerm{T}}) where T
   SPermGroup(filter(!isone,a),one(prod(a)),Dict{Symbol,Any}())
 end
 
-SPermGroup()=SPermGroup(SPerm{Idef}[],SPerm{Idef}(),Dict{Symbol,Any}())
+SPermGroup()=SPermGroup(SPerm{Idef}[],SPerm(),Dict{Symbol,Any}())
 
-Base.one(p::SPerm{T}) where T=SPerm(collect(T(1):T(length(p.d))))
-Base.one(::Type{SPerm{T}}) where T=SPerm(T[])
-Base.copy(p::SPerm)=SPerm(copy(p.d))
+Base.one(p::SPerm{T}) where T=SPerm_(collect(T(1):T(length(p.d))))
+Base.one(::Type{SPerm{T}}) where T=SPerm{T}()
+Base.copy(p::SPerm)=SPerm_(copy(p.d))
 
 Perms.perm(a::SPerm)=a.d
 
 "`Perm(p::SPerm)` returns the underlying `Perm` of an `SPerm`"
 Perms.Perm(p::SPerm)=Perm(abs.(p.d))
-SPerm(p::Perm)=SPerm(perm(p))
+SPerm(p::Perm)=SPerm_(perm(p))
 "`signs(p::SPerm)` returns the underlying signs of an `SPerm`"
 signs(p::SPerm)=sign.(p.d)
 # if N=onmats(M,p) then M==onmats(N^Diagonal(signs(p)),Perm(p))
@@ -220,7 +234,7 @@ end
 Two cycles which differ only by sign are returned once only.
 ```julia-repl
 julia> cycles(SPerm(-1,2)*SPerm(3,-3)*SPerm(4,5,-4,-5))
-3-element Vector{Vector{$Idef}}:
+3-element Vector{Vector{Int16}}:
  [1, -2]
  [3, -3]
  [4, 5, -4, -5]
@@ -289,7 +303,7 @@ function Base.:*(a::SPerm, b::SPerm)
   for (i,v) in pairs(a.d)
 @inbounds if v<0 r[i]=-b.d[-v] else r[i]=b.d[v] end
   end
-  SPerm(r)
+  SPerm_(r)
 end
 
 function Base.inv(a::SPerm)
@@ -297,7 +311,7 @@ function Base.inv(a::SPerm)
   for (i,v) in pairs(a.d)
 @inbounds if v<0 r[-v]=-i  else r[v]=i end
   end
-  SPerm(r)
+  SPerm_(r)
 end
 
 # less allocations than inv(a)*b
@@ -307,7 +321,7 @@ function Base.:\(a::SPerm, b::SPerm)
   for (i,v) in pairs(a.d) 
 @inbounds if v<0 r[-v]=-b.d[i] else r[v]=b.d[i] end
   end
-  SPerm(r)
+  SPerm_(r)
 end
 
 Base.:/(a::SPerm,b::SPerm)=a*inv(b)
@@ -376,6 +390,7 @@ function Perms.invpermute(m::AbstractMatrix,a::SPerm;dims=1)
   if dims==1 invpermute(m,a,SPerm())
   elseif dims==2 invpermute(m,SPerm(),a)
   elseif dims==(1,2) invpermute(m,a,a)
+  else   throw(ArgumentError("dims must be 1, 2 or (1,2)"))
   end
 end
 
@@ -407,7 +422,7 @@ function SPerm{T}(a::AbstractVector,b::AbstractVector)where T<:Integer
   for i in eachindex(a)
 @inbounds if b[i]!=a[i^p] res[i]=-res[i] end
   end
-  SPerm{T}(res)
+  SPerm_(T.(res))
 end
 
 SPerm(l::AbstractVector,l1::AbstractVector)=SPerm{Idef}(l,l1)
@@ -462,12 +477,13 @@ function SPerm{T}(m::AbstractMatrix) where T<:Integer
     else error("not a signed permutation matrix")
     end
   end
-  SPerm{T}(res)
+  SPerm_(T.(res))
 end
 
 # We have the property p=SPerm(Perm(p).d.*signs(p))
 
-randSPerm(n::Integer)=SPerm(Idef.(rand((-1,1),n).*sortperm(rand(1:n,n))))
+"`randSPerm(n)` a random `SPerm` on `-n:n`"
+randSPerm(n::Integer)=SPerm_(Idef.(rand((-1,1),n).*sortperm(rand(1:n,n))))
 
 """
 `hyperoctahedral_group(n)` 
@@ -475,14 +491,16 @@ randSPerm(n::Integer)=SPerm(Idef.(rand((-1,1),n).*sortperm(rand(1:n,n))))
 the hyperoctahedral group on `1:n`
 ```julia-repl
 julia> W=hyperoctahedral_group(2)
-Group([(1,-1),(1,2)])
+Group(SPerm{Int8}[(1,-1),(1,2)])
 
 julia> W(1,2)
 SPerm{Int8}: (1,-2,-1,2)
 ```
 """
-hyperoctahedral_group(n::Int)=
+function hyperoctahedral_group(n::Integer)
+  if n==0 return Group([SPerm{Int8}()]) end
   Group(pushfirst!(map(i->SPerm{Int8}(i-1,i),2:n),SPerm{Int8}(1,-1)))
+end
 
 #--------------------- action on matrices -----------------------------------
 
@@ -509,7 +527,7 @@ function dup(p::SPerm)
 end
 
 # transform hyperoctahedral Perm acting on  1:2n to SPerm on -n:n 
-dedup(p::Perm{T}) where T=SPerm{T}(map(i->iseven(i) ? -div(i,2) : div(i+1,2),p.d[1:2:end-1]))
+dedup(p::Perm{T}) where T=SPerm_(T.(map(i->iseven(i) ? -div(i,2) : div(i+1,2),p.d[1:2:end-1])))
 
 dup(g::SPermGroup)=Group(dup.(gens(g)))
 
@@ -526,14 +544,12 @@ function invblocks(m,extra=zeros(Int,size(m,1)))
 end
 
 """
-`sstab_onmats([G,]M[,l])`
+`sstab_onmats(M)`
 
-if  the argument `G`  is given (which  should be an  `SPermGroup`) this is
-just  a fast implementation of `centralizer(G,M,onmats)`. If `G` is omitted
-it  is  taken  to  be  `hyperoctahedral_group(size(M,1))`.  The program uses
-sophisticated  algorithms, and can  handle matrices up  to 80×80. If `l` is
-given the return group should also centralize `l` (for the action ^)
-
+Stabilizer of `M` in the hyperoactedral group acting by simultaneous signed
+permutations of the rows and columns.
+The  program uses sophisticated  algorithms, and can  handle matrices up to
+80×80.
 ```julia-repl
 julia> n=[-1 -1 -1 -2 2 -2 -3 -3 -3; -1 -1 -1 -3 3 -3 -2 -2 -2; -1 -1 -1 -1 1 -1 -1 -1 -1; -2 -3 -1 -3 1 -2 -1 -3 -2; 2 3 1 1 -2 3 3 2 1; -2 -3 -1 -2 3 -1 -2 -1 -3; -3 -2 -1 -1 3 -2 -2 -3 -1; -3 -2 -1 -3 2 -1 -3 -1 -2; -3 -2 -1 -2 1 -3 -1 -2 -3]
 9×9 Matrix{Int64}:
@@ -554,18 +570,18 @@ julia> length(G)
 8
 ```
 """
-function sstab_onmats(M,extra=fill(1,size(M,1))) # extra unused
-  if M!=permutedims(M) error("M should be symmetric") end
+function sstab_onmats(M)
+  if M!=permutedims(M) error("matrix should be symmetric") end
   blocks=sort(invblocks(M),by=length)
   gen=SPerm{Idef}[]
   I=Int[]
   for r in blocks
     if length(r)>5 InfoChevie("#IS Large Block:",r,"\n") end
     gr=stab_onmats(dup(hyperoctahedral_group(length(r))),dup(M[r,r]))
-    p=SPerm(mappingPerm(1:length(r),r).d)
+    p=SPerm_(mappingPerm(1:length(r),r).d)
     append!(gen,dedup.(gens(gr)).^p)
     append!(I,r)
-    p=SPerm(mappingPerm(I,eachindex(I)).d)
+    p=SPerm_(mappingPerm(I,eachindex(I)).d)
     gen=gen.^p
     gen=dedup.(gens(stab_onmats(Group(dup.(gen)),dup(M[I,I]))))
     gen=gen.^inv(p)
@@ -586,8 +602,8 @@ Efficient version of
 
 """
 function SPerm_onmats(M,N;extra=[fill(1,size(M,1)),fill(1,size(M,1))])
-  if M!=permutedims(M) error("M should be symmetric") end
-  if N!=permutedims(N) error("N should be symmetric") end
+  if M!=permutedims(M) error("first matrix should be symmetric") end
+  if N!=permutedims(N) error("second matrix should be symmetric") end
   function ind(I,J)
     local iM,iN,p
     invM=map(i->(tally(myabs.(M[i,I])),M[i,i],extra[1][i]),I)
@@ -630,7 +646,7 @@ function SPerm_onmats(M,N;extra=[fill(1,size(M,1)),fill(1,size(M,1))])
 #     @show g,I,J,inv(tr)
       return
     else
-      if !isone(e^-1*e^tr) print("*** tr does not commute to e\n") end
+      if !isone(e^-1*e^tr) InfoChevie("*** tr does not commute to e\n") end
       tr=e*tr
     end
 #   @show I,J,e,tr
@@ -669,6 +685,7 @@ function SPerm{T}(m::AbstractMatrix,m1::AbstractMatrix;dims=1)where T<:Integer
   if     dims==1 SPerm{T}(collect(eachrow(m)),collect(eachrow(m1)))
   elseif dims==2 SPerm{T}(collect(eachcol(m)),collect(eachcol(m1)))
   elseif dims==(1,2) SPerm_onmats(m,m1)
+  else   throw(ArgumentError("dims must be 1, 2 or (1,2)"))
   end
 end
 

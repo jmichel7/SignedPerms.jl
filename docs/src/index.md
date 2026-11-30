@@ -26,4 +26,5 @@ sstab_onmats
 SPerm(::AbstractMatrix,::AbstractMatrix)
 hyperoctahedral_group
 SignedPerms.SPerm_onmats
+randSPerm
 ```
